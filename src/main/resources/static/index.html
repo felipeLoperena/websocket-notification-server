@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>WebSocket Notification Server — Demo Client</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: #171a23;
+    --border: #2a2e3a;
+    --text: #e6e8ef;
+    --muted: #8890a4;
+    --accent: #4f8cff;
+    --ok: #3ecf8e;
+    --err: #ff5c5c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 2rem;
+  }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 1.25rem; font-weight: 600; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--muted); font-size: 0.9rem; margin-bottom: 1.5rem; }
+  .status-bar {
+    display: flex; align-items: center; gap: 0.5rem;
+    padding: 0.6rem 1rem; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--panel); margin-bottom: 1.5rem; font-size: 0.9rem;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.connected { background: var(--ok); }
+  .dot.error { background: var(--err); }
+  .panel {
+    border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+    padding: 1rem; margin-bottom: 1.25rem;
+  }
+  .panel h2 { font-size: 0.95rem; margin: 0 0 0.75rem; color: var(--muted); font-weight: 600; }
+  textarea, input, select {
+    width: 100%; background: #0f1117; border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 0.5rem; font-size: 0.9rem; font-family: inherit;
+  }
+  .row { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+  .row > * { flex: 1; }
+  button {
+    background: var(--accent); color: white; border: none; border-radius: 6px;
+    padding: 0.5rem 1rem; font-size: 0.9rem; cursor: pointer; flex: 0 0 auto;
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #log {
+    height: 220px; overflow-y: auto; font-family: ui-monospace, Menlo, monospace;
+    font-size: 0.8rem; line-height: 1.5; color: var(--muted);
+  }
+  #log .entry { color: var(--text); }
+  #log .entry .ts { color: var(--muted); }
+  #clients { font-size: 0.85rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>WebSocket Notification Server</h1>
+  <p class="subtitle">Demo client for manual testing. Open this page in multiple tabs to see broadcast and direct messaging in action.</p>
+
+  <div class="status-bar">
+    <span class="dot" id="statusDot"></span>
+    <span id="statusText">Connecting...</span>
+    <span id="clientIdText" style="margin-left: auto; color: var(--muted);"></span>
+  </div>
+
+  <div class="panel">
+    <h2>Connected clients</h2>
+    <div id="clients">—</div>
+  </div>
+
+  <div class="panel">
+    <h2>Broadcast to everyone</h2>
+    <textarea id="broadcastText" rows="2" placeholder="Message for all connected clients"></textarea>
+    <div class="row">
+      <button id="broadcastBtn">Broadcast</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Send to a specific client</h2>
+    <div class="row">
+      <select id="targetSelect"></select>
+    </div>
+    <textarea id="directText" rows="2" placeholder="Message for the selected client" style="margin-top: 0.5rem;"></textarea>
+    <div class="row">
+      <button id="directBtn">Send direct</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Activity log</h2>
+    <div id="log"></div>
+  </div>
+</main>
+
+<script>
+  const statusDot = document.getElementById('statusDot');
+  const statusText = document.getElementById('statusText');
+  const clientIdText = document.getElementById('clientIdText');
+  const clientsEl = document.getElementById('clients');
+  const targetSelect = document.getElementById('targetSelect');
+  const logEl = document.getElementById('log');
+
+  let clientId = null;
+  let socket = null;
+  let reconnectAttempt = 0;
+
+  function log(message) {
+    const entry = document.createElement('div');
+    entry.className = 'entry';
+    const ts = new Date().toLocaleTimeString();
+    entry.innerHTML = `<span class="ts">[${ts}]</span> ${message}`;
+    logEl.appendChild(entry);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function setStatus(state, text) {
+    statusDot.className = 'dot ' + state;
+    statusText.textContent = text;
+  }
+
+  function renderClients(ids) {
+    clientsEl.textContent = ids.length ? ids.join(', ') : 'No clients connected';
+    targetSelect.innerHTML = '';
+    ids.filter(id => id !== clientId).forEach(id => {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = id;
+      targetSelect.appendChild(opt);
+    });
+  }
+
+  function connect() {
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    socket = new WebSocket(`${protocol}//${location.host}/ws/notifications`);
+
+    socket.onopen = () => {
+      reconnectAttempt = 0;
+      setStatus('connected', 'Connected');
+    };
+
+    socket.onmessage = (event) => {
+      let data;
+      try {
+        data = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      switch (data.type) {
+        case 'welcome':
+          clientId = data.clientId;
+          clientIdText.textContent = `You are ${clientId}`;
+          renderClients(data.connectedClients);
+          log(`Connected as <strong>${clientId}</strong>`);
+          break;
+        case 'clients_update':
+          renderClients(data.connectedClients);
+          log(`Connected clients: ${data.count}`);
+          break;
+        case 'notification':
+          log(`<strong>${data.from}</strong>: ${escapeHtml(data.text)}`);
+          break;
+        case 'error':
+          log(`<span style="color: var(--err)">Error: ${escapeHtml(data.message)}</span>`);
+          break;
+      }
+    };
+
+    socket.onerror = () => {
+      setStatus('error', 'Connection error');
+    };
+
+    socket.onclose = () => {
+      setStatus('error', 'Reconnecting...');
+      reconnectAttempt += 1;
+      const delay = Math.min(1000 * reconnectAttempt, 5000);
+      setTimeout(connect, delay);
+    };
+  }
+
+  function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+  }
+
+  function send(payload) {
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      log('<span style="color: var(--err)">Not connected</span>');
+      return;
+    }
+    socket.send(JSON.stringify(payload));
+  }
+
+  document.getElementById('broadcastBtn').addEventListener('click', () => {
+    const text = document.getElementById('broadcastText').value.trim();
+    if (!text) return;
+    send({ type: 'broadcast', text });
+    document.getElementById('broadcastText').value = '';
+  });
+
+  document.getElementById('directBtn').addEventListener('click', () => {
+    const text = document.getElementById('directText').value.trim();
+    const targetId = targetSelect.value;
+    if (!text || !targetId) return;
+    send({ type: 'direct', targetId, text });
+    document.getElementById('directText').value = '';
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (socket) socket.close();
+  });
+
+  connect();
+</script>
+</body>
+</html>
